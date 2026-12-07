@@ -158,13 +158,18 @@ export class Supervisor {
       }
       case "steer": {
         const message = required(params.message, "Message");
-        if (run.state === "waiting_for_reply") {
-          if (this.live.has(run.id)) throw new Error("Delegate is still pausing; retry after it stops.");
-          this.launch(run, `Reply to your question (${run.question}):\n${message}`, context);
-          return `[${run.id}] Reply accepted; reopening delegate.`;
+        let child = this.live.get(run.id);
+        if (!busy.has(run.state) && child?.stopping) {
+          await child.exited;
+          if (this.closing) throw new Error("Delegate supervisor is shutting down.");
+          child = this.live.get(run.id);
         }
-        const child = this.live.get(run.id);
-        if (!child || (run.state !== "running" && run.state !== "waiting_for_children")) throw new Error("Delegate isn't running. Use resume for an interrupted delegate.");
+        if (!busy.has(run.state)) {
+          if (child && run.state === "waiting_for_reply") throw new Error("Delegate is still pausing; retry after it stops.");
+          this.reopen(run, message, context);
+          return `[${run.id}] Message accepted.`;
+        }
+        if (!child || child.stopping || run.state === "starting") throw new Error("Delegate isn't ready for steering yet.");
         if (run.state === "waiting_for_children") this.update(run, { state: "running" });
         await this.send(child, { type: "steer", text: message });
         return `[${run.id}] Steering queued for the next turn boundary. It won't interrupt an active model request or tool.`;
@@ -180,8 +185,7 @@ export class Supervisor {
         if (busy.has(run.state)) throw new Error("Delegate is active. Steer or interrupt it instead.");
         const message = required(params.message, "Message");
         const model = params.model === undefined ? run.model : modelName(required(params.model, "Model"));
-        const continuation = run.question ? `Reply to your question (${run.question}):\n${message}` : message;
-        this.launch(run, existsSync(run.session) ? continuation : `Original brief (for context):\n${run.brief}\n\nFollow-up instructions:\n${continuation}`, context, model, thinkingLevel(params.thinking, run.thinking));
+        this.reopen(run, message, context, model, thinkingLevel(params.thinking, run.thinking));
         return `[${run.id}] Reopening delegate.`;
       }
       case "cancel": await this.cancel(run); return `[${run.id}] Cancelled. Resume with a message to reopen this delegate.`;
@@ -216,6 +220,12 @@ export class Supervisor {
 
   private checkSlot() {
     if (this.live.size >= (this.settings.maxConcurrent ?? 4)) throw new Error("Delegate concurrency limit reached.");
+  }
+
+  private reopen(run: Run, message: string, context: Caller, model = run.model, thinking = run.thinking) {
+    const continuation = run.question ? `Reply to your question (${run.question}):\n${message}` : message;
+    const prompt = existsSync(run.session) ? continuation : `Original brief (for context):\n${run.brief}\n\nFollow-up instructions:\n${continuation}`;
+    this.launch(run, prompt, context, model, thinking);
   }
 
   private launch(run: Run, prompt: string, context: Caller, model = run.model, thinking = run.thinking) {

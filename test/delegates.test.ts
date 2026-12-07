@@ -95,7 +95,7 @@ test("real Pi: a requested progress update is reported without pausing the deleg
   }
 });
 
-test("real Pi: cancelled and completed delegates can resume in the same session", { timeout: 20_000 }, async () => {
+test("real Pi: steering continues cancelled and completed delegates in the same session", { timeout: 20_000 }, async () => {
   const cwd = mkdtempSync(join(tmpdir(), "pi-delegates-reopen-"));
   const old = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
@@ -108,11 +108,11 @@ test("real Pi: cancelled and completed delegates can resume in the same session"
     await until(() => existsSync(join(cwd, "fixture-ready")), () => run);
     await root.execute({ action: "cancel", id }, caller);
     assert.equal(run.state, "cancelled");
-    for (const message of ["Continue after cancellation", "Follow up after completion"]) {
-      await root.execute({ action: "resume", id, message }, caller);
-      await until(() => !root.live.has(id), () => run);
-      assert.equal(run.state, "complete");
-    }
+    await root.execute({ action: "steer", id, message: "Continue after cancellation" }, caller);
+    await until(() => run.state === "complete", () => run);
+    await root.execute({ action: "steer", id, message: "Follow up after completion" }, caller);
+    await until(() => !root.live.has(id), () => run);
+    assert.equal(run.state, "complete");
     await assert.rejects(root.execute({ action: "resume", id, message: "  " }, caller), /Message is required/);
     assert.equal(root.runs.length, 1);
     assert.equal(run.session, session);
